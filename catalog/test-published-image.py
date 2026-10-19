@@ -115,7 +115,10 @@ def main():
         stub = Path(temp)
         stub.chmod(0o755)
         curl = stub / "curl"
-        curl.write_text('#!/bin/sh\nprintf "HTTP/1.1 200 OK\\r\\n\\r\\n"\n')
+        # appbox-installed-callback reads only the status code (-w); the
+        # previous image's start.sh greps a full response for "200".
+        curl.write_text('#!/bin/sh\ncase "$*" in *http_code*) printf 200 ;; '
+                        '*) printf "HTTP/1.1 200 OK\\r\\n\\r\\n" ;; esac\n')
         curl.chmod(0o755)
         # An internal Docker network suppresses host port publication. Use a
         # normal disposable bridge to exercise the same DNAT path as production.

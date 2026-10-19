@@ -152,12 +152,27 @@ ls -d /torrents/* | grep -v home | xargs -d "\n" chown -R deluge:deluge
 
 ###########################[ MARK INSTALLED ]###############################
 
+# The installed callback is only marked pending here and sent in the
+# background just before supervisord starts, so a slow or rejected callback
+# (the API rejects every callback after the first) cannot keep Deluge down.
+# appbox-installed-callback retries network errors, 408, 429 and 5xx and logs
+# any other status once. The flag is removed after the attempt.
+CALLBACK_PENDING_FLAG=/etc/appbox_callback_pending
+CALLBACK_HELPER=/usr/local/bin/appbox-installed-callback
+
+send_pending_callback() {
+    set +e
+    "${CALLBACK_HELPER}"
+    rm -f "${CALLBACK_PENDING_FLAG}"
+}
+
 if [ ! -f /etc/app_configured ]; then
+    touch "${CALLBACK_PENDING_FLAG}"
     touch /etc/app_configured
-    until [[ $(curl -i -H "Accept: application/json" -H "Content-Type:application/json" -X POST "https://api.cylo.io/v1/apps/installed/${INSTANCE_ID}" | grep '200') ]]
-    do
-        sleep 5
-    done
+fi
+
+if [ -f "${CALLBACK_PENDING_FLAG}" ]; then
+    send_pending_callback </dev/null &
 fi
 
 setcap cap_net_bind_service=+ep /usr/bin/python3.12
