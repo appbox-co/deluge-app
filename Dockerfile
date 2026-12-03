@@ -7,6 +7,8 @@ ARG DEBIAN_FRONTEND=noninteractive
 
 ADD sources /sources
 ADD scripts /scripts
+COPY scripts/appbox-installed-callback /usr/local/bin/appbox-installed-callback
+RUN chmod 755 /usr/local/bin/appbox-installed-callback
 
 RUN apt update && apt-get install -y adduser && userdel -r ubuntu || true && \
     adduser --system --disabled-password --home /home/deluge --shell /sbin/nologin --group --uid 1000 deluge && \
