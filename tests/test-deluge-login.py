@@ -106,9 +106,15 @@ check("special characters stored verbatim", read_auth(config) == f"appuser:{SPEC
 check("special characters: Web UI password set", web_conf(config)["pwd_sha1"] == expected_hash(config, SPECIAL))
 check("special characters: exit 0", code == 0, f"exit={code} output={output!r}")
 
-code, output, config = run("appuser", "New-Pass2", OTHERS + "appuser:Old-Pass1:10\nappuser:bro:ken:10\n")
+code, output, config = run("appuser", "New-Pass2", OTHERS + "appuser:Old-Pass1:5\nappuser:bro:ken:10\n")
 check("existing entries for the user replaced, others kept",
       read_auth(config) == OTHERS + "appuser:New-Pass2:10\n", repr(read_auth(config)))
+code, output, config = run("appuser", "New-Pass2", OTHERS + "appuser:Old-Pass1:5\n")
+check("the user's auth level is kept", read_auth(config) == OTHERS + "appuser:New-Pass2:5\n",
+      repr(read_auth(config)))
+code, output, config = run("appuser", "New-Pass2", "appuser:12345\nappuser:Old:ADMIN\n")
+check("a missing or named level becomes 10", read_auth(config) == "appuser:New-Pass2:10\n",
+      repr(read_auth(config)))
 check("rewritten auth file mode 0600", (config / "auth").stat().st_mode & 0o777 == 0o600)
 check("a username that is a prefix of another is not matched",
       run("friend", "Pass-3x", "friendly:Keep-Me1:10\n")[2].joinpath("auth").read_text()

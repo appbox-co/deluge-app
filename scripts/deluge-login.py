@@ -9,7 +9,8 @@ never prints them.
 
 - Web UI: stores the salted SHA-1 of DELUGE_PASSWORD in web.conf.
 - Daemon: replaces the DELUGE_USERNAME entry in the auth file with
-  "<username>:<password>:10" and keeps every other line.
+  "<username>:<password>:<level>" and keeps every other line, localclient
+  included. The level is the one the old entry ended with, or 10 (admin).
 
 Deluge's auth file holds one "username:password:level" entry per line with no
 escaping, and Deluge strips whitespace from both ends of each field. It cannot
@@ -23,6 +24,7 @@ set, 1 when the Web UI password could not be set.
 """
 import hashlib
 import os
+import re
 import sys
 import tempfile
 
@@ -65,8 +67,9 @@ def set_web_password(config_dir, password):
     return True
 
 
-def write_auth(config_dir, username, entry):
-    """Replace every auth line for username with entry; None removes them."""
+def write_auth(config_dir, username, password):
+    """Replace every auth line for username with one entry for password,
+    keeping the numeric level of the last one; password None removes them."""
     path = os.path.join(config_dir, "auth")
     # Read lines the way Deluge does (universal newlines), keeping other
     # entries byte for byte.
@@ -78,13 +81,16 @@ def write_auth(config_dir, username, entry):
         lines, owner = [], None
 
     kept = []
+    level = AUTH_LEVEL_ADMIN
     for line in lines:
-        text = line.strip()
-        if text and not text.startswith("#") and text.split(":", 1)[0].strip() == username:
+        fields = line.strip().split(":")
+        if not fields[0].startswith("#") and fields[0].strip() == username:
+            if len(fields) >= 3 and re.fullmatch(r"[0-9]+", fields[-1].strip()):
+                level = int(fields[-1])
             continue
         kept.append(line if line.endswith("\n") else line + "\n")
-    if entry is not None:
-        kept.append(entry + "\n")
+    if password is not None:
+        kept.append(f"{username}:{password}:{level}\n")
 
     handle, temp = tempfile.mkstemp(prefix=".auth.", dir=config_dir)
     try:
@@ -123,7 +129,7 @@ def main():
                 "colon or line break and no whitespace at either end.")
             return 2 if web_set else 1
 
-    write_auth(config_dir, username, f"{username}:{password}:{AUTH_LEVEL_ADMIN}")
+    write_auth(config_dir, username, password)
     return 0 if web_set else 1
 
 
