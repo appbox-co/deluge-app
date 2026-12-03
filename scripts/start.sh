@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-set -x
+# No `set -x`: the environment holds the Deluge password and the callback
+# token, and a traced command would copy them into the container log.
 
 rm -rf /tmp/*
 
@@ -109,8 +110,13 @@ if [ ! -f /etc/app_configured ]; then
         sed -i 's#DAEMON_PORT#'${DAEMON_PORT}'#g' /torrents/config/deluge/core.conf
         sed -i 's#DAEMON_PORT#'${DAEMON_PORT}'#g' /torrents/config/deluge/web.conf
         sed -i 's#DAEMON_PORT#'${DAEMON_PORT}'#g' /torrents/config/deluge/hostlist.conf.1.2
-        /scripts/deluge-pass.py /torrents/config/deluge ${DELUGE_PASSWORD}
-        cat /torrents/config/deluge/auth | grep "${DELUGE_USERNAME}" || echo "${DELUGE_USERNAME}:${DELUGE_PASSWORD}:10" >> /torrents/config/deluge/auth
+        # Sets the Web UI password and the daemon login (auth file) from
+        # DELUGE_USERNAME and DELUGE_PASSWORD, read from the environment. Every
+        # start does this, so the auth file follows the Appbox password. A
+        # password Deluge's auth file cannot hold (one with a colon) still sets
+        # the Web UI password; the helper logs why daemon logins are off and
+        # startup carries on.
+        /scripts/deluge-login.py /torrents/config/deluge
         rm -rf /torrents/config/deluge/*.bak
 
         if [[ ! $(cat /torrents/config/deluge/core.conf | grep 'ltConfig') || ! $(cat /torrents/config/deluge/core.conf | grep 'YaRSS2') ]]; then
@@ -131,7 +137,7 @@ if [ ! -f /etc/app_configured ]; then
         sed -i 's#"daemon_port": [0-9]*,#"daemon_port": '${DAEMON_PORT}',#g' /torrents/config/deluge/core.conf
         sed -i -z -E 's#"listen_ports": [^]]*#"listen_ports": \[\n    '${FIRST_PORT}',\n    '${FIRST_PORT}'\n  #g' /torrents/config/deluge/core.conf
         sed -i 's#DAEMON_PORT#'${DAEMON_PORT}'#g' /torrents/config/deluge/web.conf
-        /scripts/deluge-pass.py /torrents/config/deluge ${DELUGE_PASSWORD}
+        /scripts/deluge-login.py /torrents/config/deluge
         cp /sources/hostlist.conf.1.2 /torrents/config/deluge
         sed -i 's#DAEMON_PORT#'${DAEMON_PORT}'#g' /torrents/config/deluge/hostlist.conf.1.2
         sed -i -z 's#"127.0.0.1",\s*\n\s*[0-9]*,#"127.0.0.1",\n      '${DAEMON_PORT}',#g' /torrents/config/deluge/hostlist.conf.1.2.old
@@ -142,7 +148,7 @@ else
     sed -i 's#"daemon_port": [0-9]*,#"daemon_port": '${DAEMON_PORT}',#g' /torrents/config/deluge/core.conf
     sed -i -z -E 's#"listen_ports": [^]]*#"listen_ports": \[\n    '${FIRST_PORT}',\n    '${FIRST_PORT}'\n  #g' /torrents/config/deluge/core.conf
     sed -i 's#DAEMON_PORT#'${DAEMON_PORT}'#g' /torrents/config/deluge/web.conf
-    /scripts/deluge-pass.py /torrents/config/deluge ${DELUGE_PASSWORD}
+    /scripts/deluge-login.py /torrents/config/deluge
     sed -i -z 's#"127.0.0.1",\s*\n\s*[0-9]*,#"127.0.0.1",\n      '${DAEMON_PORT}',#g' /torrents/config/deluge/hostlist.conf.1.2
     sed -i -z 's#"127.0.0.1",\s*\n\s*[0-9]*,#"127.0.0.1",\n      '${DAEMON_PORT}',#g' /torrents/config/deluge/hostlist.conf.1.2.old
     sed -i -z 's#"127.0.0.1",\s*\n\s*[0-9]*,#"127.0.0.1",\n      '${DAEMON_PORT}',#g' /torrents/config/deluge/hostlist.conf

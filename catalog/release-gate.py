@@ -12,11 +12,21 @@ authenticated registry reports that the tag does not exist yet.
 2. Package versions: Deluge 2.2.0 with libtorrent 2.0.10.
 3. Fresh install with one TCP and two combined ports: daemon and torrent TCP
    reachable, DHT ping answered through the UDP torrent port, Web UI answers,
-   deluged and deluge-web both run with a 65535 open-files soft limit.
-4. Restart of the same container: same checks.
+   deluged and deluge-web both run with a 65535 open-files soft limit. The
+   password (quotes, backslash, $, *, spaces) logs in to the Web UI and the
+   daemon, a wrong one does not, and the installed callback was accepted once.
+4. Restart of the same container: same checks, no second callback.
 5. Update from the previous published image on the same volume: test data and
    the customer's Deluge and ltConfig preferences kept, same checks after
    recreation and after a further restart.
+6. A password with a colon, which Deluge's auth file cannot hold: installed
+   with the previous image, then updated. The new image removes the malformed
+   auth entry, logs why daemon logins are off, keeps the Web UI login working
+   and finishes the update. Recreating with a valid password turns daemon
+   logins back on.
+
+No container log of the new image may contain the password or the callback
+token.
 
 Test containers use a disposable bridge, a test volume and a stubbed install
 callback. No customer data, production API or tracker is used.
@@ -31,8 +41,8 @@ import tempfile
 import time
 import uuid
 
-PREVIOUS_IMAGE = "repo.cylo.net/deluge@sha256:3599a7b253355610cc97f8e033bc39b164e0ef638633205c4483ad9b0526273a"
-PREVIOUS_TAG = "repo.cylo.net/deluge:2.2.0-lt-2.0.10.0-2"
+PREVIOUS_IMAGE = "repo.cylo.net/deluge@sha256:33b1fb5c4d511645db551bdf6486033b9eca6839b70c021d01f52132631a158c"
+PREVIOUS_TAG = "repo.cylo.net/deluge:2.2.0-lt-2.0.10.0-3"
 # Customer preferences that differ from the image templates; an update must keep them.
 # DHT stays on: verify() needs a DHT reply through the UDP torrent port.
 CORE_PREFS = {"max_active_downloading": 4, "max_connections_global": 300,
@@ -41,7 +51,14 @@ CORE_PREFS = {"max_active_downloading": 4, "max_connections_global": 300,
 LTCONFIG_PREFS = {"connections_limit": 1234}
 NOFILE = 65535
 PREFIX = "deluge-release-gate-" + uuid.uuid4().hex[:12]
+# Test-only credentials. The password has the characters a shell mangles.
+USERNAME = "gatetest"
+PASSWORD = "Gate \"q\" \\x $HOME *'1"
+COLON_PASSWORD = "Gate:colon:Pass1!"
+TOKEN = uuid.uuid4().hex
+CALLBACK_OK = "[appbox-callback] instance deluge-release-gate: installed callback accepted (HTTP 200)"
 containers = []
+volumes = []
 
 
 def docker(*args, check=True):
@@ -91,16 +108,16 @@ def free_ports():
             sock.close()
 
 
-def start(name, image, ports, stub):
+def start(name, image, ports, stub, password=PASSWORD, volume=PREFIX):
     # Production containers get nofile 65535:65535 from the catalogue ulimits.
     args = ["run", "-d", "--name", name, "--platform", "linux/amd64",
-            "--network", PREFIX, "--init", "--log-driver", "none",
+            "--network", PREFIX, "--init", "--log-driver", "json-file",
             "--ulimit", f"nofile={NOFILE}:{NOFILE}",
-            "--mount", f"type=volume,src={PREFIX},dst=/torrents",
+            "--mount", f"type=volume,src={volume},dst=/torrents",
             "--mount", f"type=bind,src={stub},dst=/release-test/bin,readonly",
             "-e", "PATH=/release-test/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-            "-e", "INSTANCE_ID=deluge-release-gate",
-            "-e", "DELUGE_USERNAME=gatetest", "-e", "DELUGE_PASSWORD=gatetest-local-only",
+            "-e", f"INSTANCE_ID=deluge-release-gate?callback_token={TOKEN}",
+            "-e", f"DELUGE_USERNAME={USERNAME}", "-e", f"DELUGE_PASSWORD={password}",
             "-e", f"DAEMON_PORT={ports[0]}", "-e", f"FIRST_PORT={ports[1]}",
             "-e", f"LAST_PORT={ports[2]}",
             "-p", f"127.0.0.1:{ports[0]}:{ports[0]}/tcp"]
@@ -174,6 +191,77 @@ def check_prefs(name):
     assert found == {"core": CORE_PREFS, "ltconfig": LTCONFIG_PREFS}, found
 
 
+LOGIN_CODE = """
+import json, os, urllib.request
+from deluge_client import DelugeRPCClient
+def web(password):
+    body = json.dumps({"method": "auth.login", "params": [password], "id": 1}).encode()
+    request = urllib.request.Request("http://127.0.0.1:8112/json", body,
+                                     {"Content-Type": "application/json"})
+    return json.load(urllib.request.urlopen(request, timeout=5))["result"]
+def daemon(password):
+    client = DelugeRPCClient("127.0.0.1", int(os.environ["DAEMON_PORT"]),
+                             os.environ["DELUGE_USERNAME"], password)
+    try:
+        client.connect()
+        return bool(client.connected)
+    except Exception:
+        return False
+password = os.environ["DELUGE_PASSWORD"]
+print(json.dumps({"web": web(password), "web_wrong": web(password + "x"),
+                  "daemon": daemon(password), "daemon_wrong": daemon(password + "x")}))
+"""
+
+# Reports which auth lines Deluge would reject and whose entries exist,
+# never the passwords.
+AUTH_CODE = """
+import json
+lines = [l.strip() for l in open('/torrents/config/deluge/auth')]
+lines = [l for l in lines if l and not l.startswith('#')]
+print(json.dumps({"malformed": sum(len(l.split(':')) != 3 for l in lines),
+                  "users": sorted(l.split(':')[0] for l in lines)}))
+"""
+
+
+def check_logins(name, daemon_login):
+    want = {"web": True, "web_wrong": False, "daemon": daemon_login, "daemon_wrong": False}
+    deadline = time.monotonic() + 60
+    while True:
+        try:
+            found = json.loads(docker("exec", name, "/opt/venv/bin/python", "-c", LOGIN_CODE))
+            assert found == want, found
+            break
+        except (AssertionError, RuntimeError, ValueError):
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(1)
+    auth = json.loads(docker("exec", name, "python3", "-c", AUTH_CODE))
+    assert auth["malformed"] == 0, auth
+    assert (USERNAME in auth["users"]) == daemon_login, auth
+    print(f"PASS {name}: Web UI login, daemon login {'on' if daemon_login else 'off'}, "
+          "auth file well formed", flush=True)
+
+
+def check_log(name, password, callbacks, *expected):
+    """The new image's log: no secrets, the expected callbacks and messages."""
+    deadline = time.monotonic() + 30
+    while True:
+        result = subprocess.run(["docker", "logs", name], text=True, capture_output=True)
+        text = result.stdout + result.stderr
+        try:
+            assert password not in text, f"{name}: the Deluge password is in the container log"
+            assert TOKEN not in text, f"{name}: the callback token is in the container log"
+            assert text.count(CALLBACK_OK) == callbacks, f"{name}: {text.count(CALLBACK_OK)} callbacks"
+            for message in expected:
+                assert message in text, f"{name}: log lacks {message!r}"
+            break
+        except AssertionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(1)
+    print(f"PASS {name}: log has no password or token, {callbacks} callback(s)", flush=True)
+
+
 def verify(name, ports, expect_nofile=True):
     # Deluge config files contain a format header followed by the config object.
     config_code = """
@@ -239,8 +327,12 @@ def main():
             fresh = PREFIX + "-fresh"
             start(fresh, image, ports, str(stub))
             verify(fresh, ports)
+            check_logins(fresh, daemon_login=True)
+            check_log(fresh, PASSWORD, 1)
             docker("restart", fresh)
             verify(fresh, ports)
+            check_logins(fresh, daemon_login=True)
+            check_log(fresh, PASSWORD, 1)
             docker("rm", "-f", fresh)
             containers.remove(fresh)
             docker("volume", "rm", PREFIX)
@@ -262,13 +354,47 @@ def main():
             verify(updated, ports)
             assert docker("exec", updated, "cat", "/torrents/release-gate-marker") == "preserved"
             check_prefs(updated)
+            check_logins(updated, daemon_login=True)
+            check_log(updated, PASSWORD, 1)
             docker("restart", updated)
             verify(updated, ports)
             check_prefs(updated)
+            check_logins(updated, daemon_login=True)
+            check_log(updated, PASSWORD, 1)
             print("PASS update from previous image kept data and preferences, raised limits", flush=True)
+            docker("rm", "-f", updated)
+            containers.remove(updated)
+
+            # A colon password: installed by the previous image, which wrote a
+            # malformed auth line, then updated, then changed to a valid one.
+            colon_volume = PREFIX + "-colon"
+            docker("volume", "create", colon_volume)
+            volumes.append(colon_volume)
+            old = PREFIX + "-colon-previous"
+            start(old, PREVIOUS_IMAGE, ports, str(stub), COLON_PASSWORD, colon_volume)
+            verify(old, ports, expect_nofile=False)
+            docker("rm", "-f", old)
+            containers.remove(old)
+            colon = PREFIX + "-colon-updated"
+            start(colon, image, ports, str(stub), COLON_PASSWORD, colon_volume)
+            verify(colon, ports)
+            check_logins(colon, daemon_login=False)
+            check_log(colon, COLON_PASSWORD, 1,
+                      "[deluge-login] The Deluge password contains a colon (:), which Deluge's auth file cannot store.")
+            docker("rm", "-f", colon)
+            containers.remove(colon)
+            fixed = PREFIX + "-colon-fixed"
+            start(fixed, image, ports, str(stub), PASSWORD, colon_volume)
+            verify(fixed, ports)
+            check_logins(fixed, daemon_login=True)
+            check_log(fixed, PASSWORD, 1)
+            print("PASS colon password: refused with a clear log, Web UI kept, "
+                  "daemon login back after a valid password", flush=True)
         finally:
             for name in containers:
                 docker("rm", "-f", name, check=False)
+            for volume in volumes:
+                docker("volume", "rm", volume, check=False)
             docker("volume", "rm", PREFIX, check=False)
             docker("network", "rm", PREFIX, check=False)
 

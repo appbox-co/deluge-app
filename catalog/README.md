@@ -1,5 +1,32 @@
 # Deluge catalogue releases
 
+## Unreleased: login, log secrets and installed callback
+
+Not built or published yet. The next release needs its own version in
+`appbox.yml`, a `publish.sql` for it and a run of `catalog/release-gate.py`,
+which now compares against `2.2.0-lt-2.0.10.0-3`.
+
+- `scripts/deluge-login.py` replaces `deluge-pass.py`. On every start it sets
+  the Web UI password and the `DELUGE_USERNAME` entry in the daemon's `auth`
+  file from the environment, so both follow the Appbox password. Earlier images
+  wrote the `auth` entry only on first install. Deluge's `auth` file is
+  colon-separated, so it cannot hold a password with a colon, a line break, or
+  whitespace at either end. Earlier images wrote such a password anyway;
+  Deluge skipped the malformed line and every daemon login failed with
+  "Username does not exist". The helper now removes the entry instead, keeps
+  the Web UI login, logs why daemon logins are off and lets startup carry on.
+- `start.sh` no longer runs under `set -x` and no longer passes the password
+  on a command line, so neither the password nor the callback token reaches
+  the container log.
+- The installed callback goes to `api.cylo.net` in the background through
+  `appbox-installed-callback`. It reads the HTTP status code and retries
+  network errors, 408, 429 and 5xx. The old loop grepped the whole response
+  for "200", which the API's HSTS header (`max-age=63072000`) always contains,
+  so an error reply counted as success.
+
+Local tests: `python3 tests/test-deluge-login.py` and
+`bash tests/test-installed-callback.sh`.
+
 ## 2.2.0-lt-2.0.10.0-3: keep preferences on update
 
 Built from this repository (image tag `2.2.0-lt-2.0.10.0-3`). When a container
