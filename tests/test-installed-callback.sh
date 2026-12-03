@@ -19,7 +19,9 @@ token_id='999?callback_token=querytoken0123456789'
 header_token='headertoken0123456789'
 
 # Answers GET with 200 (readiness) and each POST with the next status from a
-# comma-separated list, logging what it received.
+# comma-separated list, logging what it received. Every reply carries the API's
+# HSTS header, whose max-age contains "200": the old `curl -i | grep 200` check
+# took any reply, errors included, as success.
 mock_server='
 import http.server, json, os, sys
 port, codes, log = int(sys.argv[1]), [int(c) for c in sys.argv[2].split(",")], sys.argv[3]
@@ -36,6 +38,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             f.write(json.dumps({"path": self.path, "code": code, "body": body,
                                 "token": self.headers.get("X-Cylo-Callback-Token", "")}) + "\n")
         self.send_response(code)
+        self.send_header("Strict-Transport-Security", "max-age=63072000; includeSubDomains; preload")
         self.end_headers()
     def log_message(self, *args):
         pass
